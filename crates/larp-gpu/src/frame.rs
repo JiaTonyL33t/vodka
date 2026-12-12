@@ -79,7 +79,8 @@ static LIVE_OVERRIDE_US: AtomicU64 = AtomicU64::new(0);
 static LIVE_OVERRIDE_UNTIL: AtomicU64 = AtomicU64::new(0);
 
 /// The frame-rate cap the settings resolved for this run: `u32::MAX` for the
-/// title's own interval (the default), 0 for unlimited, else frames a second.
+/// title's own interval (the default), else frames a second (unlimited is
+/// 1000, a millisecond tick).
 /// Set by the settings layer before the title runs and at every live change.
 static CAP: AtomicU32 = AtomicU32::new(u32::MAX);
 
@@ -93,19 +94,19 @@ fn cap() -> Option<u32> {
 
 /// Tells the clock the cap the settings layer resolved (the settings file,
 /// `LARP_FRAME_RATE` or the menu): `None` leaves the title's own interval in
-/// charge, `Some(0)` is unlimited and a number is a cap in frames a second.
+/// charge and a number is a cap in frames a second.
 pub fn set_cap(cap: Option<u32>) {
     CAP.store(cap.unwrap_or(u32::MAX), Ordering::Relaxed);
 }
 
 /// The interval the clock ticks at for the title's `length` request (0 is
-/// its 60 Hz default) under `cap`: unlimited is a zero interval that never
-/// waits, above 60 ours replaces the title's request (1 s / cap, in whole
-/// nanoseconds), and unset or 1..=60 leave the title's own interval exactly
-/// as it was.
+/// its 60 Hz default) under `cap`: above 60 ours replaces the title's
+/// request (1 s / cap, in whole nanoseconds), and unset or 1..=60 leave the
+/// title's own interval exactly as it was. A wait for an event that a frame
+/// longer than a tick already passed ends at once, so unlimited (1000) holds
+/// back no frame made in more than a millisecond.
 fn interval_for(length: u32, cap: Option<u32>) -> Duration {
     match cap {
-        Some(0) => Duration::ZERO,
         Some(fps) if fps > 60 => Duration::from_nanos(1_000_000_000 / u64::from(fps)),
         _ => match length {
             0 => SIXTIETH,
@@ -116,23 +117,22 @@ fn interval_for(length: u32, cap: Option<u32>) -> Duration {
 
 /// Applies a live `frame_rate` cap from the layer's F10 settings menu immediately
 /// and shields the clock against the title's stale `SetFrameIntervalX` calls
-/// emitted during the same settings commit (#219). `Some(0)` is the menu's
-/// unlimited choice: the clock does not wait at all. A 20..60 value keeps the
+/// emitted during the same settings commit (#219). A 20..60 value keeps the
 /// timing this file had before the cap: the clock is left where it is and the
 /// title's own `SetFrameIntervalX` follows, while leaving a cap of ours
-/// (unlimited, or above 60) puts the clock back on the title's interval at
-/// once.
+/// (above 60, unlimited included) puts the clock back on the title's interval
+/// at once.
 pub fn apply_live_fps(fps: Option<u32>) {
     let before = cap();
     set_cap(fps);
     let Some(fps) = fps.filter(|&f| f > 0) else {
         LIVE_OVERRIDE_US.store(0, Ordering::Relaxed);
         LIVE_OVERRIDE_UNTIL.store(0, Ordering::Relaxed);
-        // Unlimited: no wait. The title's own setting again: only a clock
-        // ours was pacing (no cap or above 60 before this call) returns to
-        // the title's interval here; a 20..60 value leaves the clock
-        // untouched, as it did before the cap existed.
-        if matches!(fps, Some(0)) || matches!(before, Some(0) | Some(61..)) {
+        // The title's own setting again: only a clock ours was pacing (a
+        // cap above 60 before this call) returns to the title's interval
+        // here; a 20..60 value leaves the clock untouched, as it did before
+        // the cap existed.
+        if matches!(before, Some(61..)) {
             let interval = interval_for(0, cap());
             tracing::info!(?interval, ?fps, "frame interval: applied live frame_rate setting");
             set_clock_interval(interval);
@@ -226,10 +226,6 @@ fn last(kind: u32) -> &'static AtomicU64 {
 /// until it: an event happens once per tick, so a wait woken a little early
 /// must not let the next one end on the same tick.
 fn next_tick_in(c: &Clock, last: u64) -> (u64, Duration) {
-    if c.interval.is_zero() {
-        // Unlimited: every wait ends at once, on a tick of its own.
-        return (last + 1, Duration::ZERO);
-    }
     let elapsed = c.start.elapsed().as_nanos();
     let interval = c.interval.as_nanos().max(1);
     let tick = (c.first + (elapsed / interval + 1) as u64).max(last + 1);
@@ -404,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cap_decides_the_interval_and_unlimited_never_waits() {
+    fn the_cap_decides_the_interval() {
         // Unset: the title's request, with its 0 meaning a sixtieth.
         assert_eq!(interval_for(0, None), SIXTIETH);
         assert_eq!(interval_for(16_667, None), Duration::from_micros(16_667));
@@ -417,9 +413,9 @@ mod tests {
                 "cap {cap}"
             );
         }
-        // Unlimited: no wait, whatever the title asks for.
-        assert_eq!(interval_for(0, Some(0)), Duration::ZERO);
-        assert_eq!(interval_for(16_667, Some(0)), Duration::ZERO);
+        // Unlimited (1000): a millisecond, whatever the title asks for.
+        assert_eq!(interval_for(0, Some(1000)), Duration::from_millis(1));
+        assert_eq!(interval_for(16_667, Some(1000)), Duration::from_millis(1));
         // Above 60: ours replaces the title's, in whole nanoseconds.
         assert_eq!(interval_for(0, Some(61)), Duration::from_nanos(16_393_442));
         assert_eq!(
@@ -433,25 +429,16 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_interval_never_waits() {
-        // A clock of the test's own: the slowest thing this test could do is
-        // fail, and it never writes the process-wide clock().
-        let zero = Clock {
-            start: Instant::now(),
-            interval: Duration::ZERO,
-            first: 0,
-        };
-        let (tick, wait) = next_tick_in(&zero, 7);
-        assert_eq!(wait, Duration::ZERO, "a zero interval slept");
-        assert_eq!(tick, 8, "a zero-interval tick follows the last one");
-        // The same clock with an interval does wait, and says for how long.
+    fn a_tick_never_waits_longer_than_its_interval() {
+        // A clock of the test's own: it never writes the process-wide clock().
         let timed = Clock {
             start: Instant::now(),
-            interval: Duration::from_nanos(8_333_333),
+            interval: Duration::from_millis(1),
             first: 0,
         };
-        let (_, wait) = next_tick_in(&timed, 0);
-        assert!(wait <= Duration::from_nanos(8_333_333));
+        let (tick, wait) = next_tick_in(&timed, 0);
+        assert!(wait <= Duration::from_millis(1));
+        assert!(tick >= 1, "a tick follows the last one");
     }
 
     #[test]
@@ -467,12 +454,11 @@ mod tests {
         assert_eq!(clock_interval(), Duration::from_micros(16_667));
         assert_ne!(LIVE_OVERRIDE_US.load(Ordering::Relaxed), 0, "the #219 shield is missing at 60");
 
-        // Unlimited: no wait, and nothing shielded.
-        apply_live_fps(Some(0));
-        assert_eq!(cap(), Some(0));
-        assert_eq!(clock_interval(), Duration::ZERO);
-        assert_eq!(LIVE_OVERRIDE_US.load(Ordering::Relaxed), 0, "the #219 shield is still set at unlimited");
-        assert_eq!(effective_interval_us(16_667), Duration::ZERO);
+        // Unlimited (1000): a millisecond tick, shielded like any cap.
+        apply_live_fps(Some(1000));
+        assert_eq!(cap(), Some(1000));
+        assert_eq!(clock_interval(), Duration::from_millis(1));
+        assert_eq!(effective_interval_us(16_667), Duration::from_millis(1));
 
         // Back to 60: the clock returns at once.
         apply_live_fps(Some(60));
@@ -497,8 +483,8 @@ mod tests {
         assert_eq!(clock_interval(), Duration::from_micros(33_333));
 
         // Unlimited -> the title's own: back to a sixtieth at once.
-        apply_live_fps(Some(0));
-        assert_eq!(clock_interval(), Duration::ZERO);
+        apply_live_fps(Some(1000));
+        assert_eq!(clock_interval(), Duration::from_millis(1));
         apply_live_fps(None);
         assert_eq!(cap(), None);
         assert_eq!(clock_interval(), SIXTIETH);

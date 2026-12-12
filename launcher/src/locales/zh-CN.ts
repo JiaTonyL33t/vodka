@@ -630,7 +630,7 @@ export const zhCN: Readonly<Record<string, string>> = {
   "Depth of field": "景深",
   "Desired frame rate": "期望帧率",
   "Detail bias of vehicles.": "调整载具的细节级别偏差。",
-  "Display refreshes a frame; at an unlimited frame-rate cap the layer does not wait for it.": "画面刷新间隔。帧率上限设为「无限」时，兼容层不会等待画面刷新。",
+  "Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0.": "画面刷新间隔。仅当帧率上限为 0 时决定帧率。",
   "Distance scale of grass detail.": "调整草地细节距离的缩放比例。",
   "Distance scale of object detail.": "调整物体细节距离的缩放比例。",
   "DLSS sharpener": "DLSS 锐化滤镜",

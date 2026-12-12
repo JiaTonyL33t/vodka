@@ -410,9 +410,11 @@ pub const SETTINGS: &[Setting] = &[
         about: "Frames a second the title aims for: the frame interval it asks for and the least step of its game clock. Unlimited runs as fast as frames are made.",
         // video.frameRateLimit: frame_settings_apply_display_q makes the
         // target interval and the game timer's least step from it at
-        // every apply.
+        // every apply. Unlimited is 1000, not the title's 0: at 0 the rate
+        // comes from the sync interval, so the least step is a sixtieth and
+        // every frame made faster than that moves the game a sixtieth on.
         target: field(0x660, Kind::U32),
-        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("unlimited", 0.0)],
+        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("unlimited", 1000.0)],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
     },
@@ -715,7 +717,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "sync_interval",
         page: Page::Picture,
         label: "Sync interval",
-        about: "Display refreshes a frame; at an unlimited frame-rate cap the layer does not wait for it.",
+        about: "Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0.",
         // video.vSync: frame_settings_target_fps.
         target: field(0x664, Kind::U32),
         choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)],
@@ -860,11 +862,12 @@ mod tests {
         let offered: Vec<(u32, &str)> = def.choices.iter().map(|c| (c.value as u32, c.text)).collect();
         assert_eq!(
             offered,
-            vec![(20, "20"), (30, "30"), (40, "40"), (60, "60"), (0, "unlimited")]
+            vec![(20, "20"), (30, "30"), (40, "40"), (60, "60"), (1000, "unlimited")]
         );
-        // The title's own "no limit" is 0, and it is the last choice so the
-        // menu keeps its 20/30/40/60 order.
-        assert_eq!(def.choices.last().unwrap().value, 0.0);
+        // Unlimited is a rate, never the title's 0: at 0 the game clock's
+        // least step is the sync interval's sixtieth, and the game runs
+        // fps/60 times too fast above 60 frames a second.
+        assert!(def.choices.iter().all(|c| c.value >= 1.0));
         assert_eq!(def.target, field(0x660, Kind::U32));
     }
 

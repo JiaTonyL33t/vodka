@@ -240,16 +240,16 @@ fn env(s: &Setting) -> Option<(String, f64)> {
     }
 }
 
-/// A `Target::Field`'s value from `text`: a whole number 1..=1000, except the
-/// frame-rate cap, which also takes the title's own "no limit" (0), named
-/// `uncap` or `unlimited`.
+/// A `Target::Field`'s value from `text`: a whole number 1..=1000. The
+/// frame-rate cap also takes `uncap` or `unlimited`, its 1000: the title's
+/// own 0 would take the game clock's least step from the sync interval (a
+/// sixtieth) and run the game too fast above 60 frames a second.
 fn env_field(s: &Setting, text: &str) -> Option<f64> {
     let t = text.trim();
-    if s.key == "frame_rate" {
-        if t.eq_ignore_ascii_case("uncap") || t.eq_ignore_ascii_case("unlimited") {
-            return Some(0.0);
-        }
-        return t.parse::<u32>().ok().filter(|r| *r <= 1000).map(f64::from);
+    if s.key == "frame_rate"
+        && (t.eq_ignore_ascii_case("uncap") || t.eq_ignore_ascii_case("unlimited"))
+    {
+        return Some(1000.0);
     }
     t.parse::<u32>().ok().filter(|r| (1..=1000).contains(r)).map(f64::from)
 }
@@ -1243,14 +1243,14 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_rate_variable_takes_zero_and_its_names_but_no_other_field_does() {
+    fn the_frame_rate_variable_takes_its_unlimited_names_as_1000_and_never_0() {
         let cap = SETTINGS.iter().find(|s| s.key == "frame_rate").unwrap();
-        for text in ["0", "uncap", "Unlimited"] {
-            assert_eq!(env_field(cap, text), Some(0.0), "{text:?}");
+        for text in ["uncap", "Unlimited", " unlimited "] {
+            assert_eq!(env_field(cap, text), Some(1000.0), "{text:?}");
         }
         assert_eq!(env_field(cap, " 60 "), Some(60.0));
         assert_eq!(env_field(cap, "240"), Some(240.0));
-        for bad in ["-1", "fast", "1001"] {
+        for bad in ["0", "-1", "fast", "1001"] {
             assert_eq!(env_field(cap, bad), None, "{bad:?} was accepted");
         }
         // Every other whole-number field keeps 1..=1000.
